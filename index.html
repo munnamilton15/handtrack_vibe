@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+      #ui-container {
+          position: absolute;
+          top: 20px;
+          left: 20px;
+          z-index: 10;
+          color: white;
+          font-family: sans-serif;
+          background: rgba(0,0,0,0.6);
+          padding: 15px;
+          border-radius: 10px;
+          box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+      }
+      h3 {
+          margin: 0 0 10px 0;
+          font-size: 1.2rem;
+      }
+      button, select {
+          margin-top: 10px;
+          padding: 8px 12px;
+          cursor: pointer;
+          background: #333;
+          color: white;
+          border: 1px solid #555;
+          border-radius: 5px;
+          font-size: 1rem;
+          width: 100%;
+          transition: background 0.2s;
+      }
+      button:hover, select:hover {
+          background: #555;
+      }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/holistic/holistic.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.4.0/p5.js"></script>
+</head>
+<body style="margin:0; background:#000; overflow: hidden;">
+
+<div id="ui-container">
+    <h3>Sim Settings</h3>
+    <label>Connection Type:
+        <select id="mode-select">
+            <option value="elastic">Elastic</option>
+            <option value="string">Heavy String</option>
+            <option value="spider">Spider Web</option>
+        </select>
+    </label>
+    <button id="cam-toggle">Toggle Camera Visibility</button>
+</div>
+
+<script>
+let videoElement, holistic, resultsData;
+let showCamera = true;
+let mode = "elastic";
+
+// 5 fingers per hand mapping in MediaPipe Holistic Landmarks:
+// 4: Thumb, 8: Index, 12: Middle, 16: Ring, 20: Pinky
+const fingerIndices = [4, 8, 12, 16, 20];
+let fingerPointsArray = [];
+const numPoints = 15; 
+
+function setup() {
+  createCanvas(windowWidth, windowHeight);
+  videoElement = createCapture(VIDEO);
+  videoElement.hide();
+
+  // Initialize arrays for 5 fingers
+  for (let f = 0; f < 5; f++) {
+      let points = [];
+      for (let i = 0; i < numPoints; i++) {
+        points.push({ x: width/2, y: height/2, oldX: width/2, oldY: height/2 });
+      }
+      fingerPointsArray.push(points);
+  }
+
+  // UI Listeners
+  document.getElementById('cam-toggle').addEventListener('click', () => {
+      showCamera = !showCamera;
+  });
+  document.getElementById('mode-select').addEventListener('change', (e) => {
+      mode = e.target.value;
+  });
+
+  holistic = new Holistic({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/holistic/${file}`});
+  holistic.setOptions({ modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+  holistic.onResults(r => { resultsData = r; });
+
+  const camera = new Camera(videoElement.elt, {
+    onFrame: async () => { await holistic.send({image: videoElement.elt}); },
+    width: 640, height: 480
+  });
+  camera.start();
+}
+
+function draw() {
+  background(0);
+  
+  if (showCamera) {
+    push();
+    translate(width, 0); scale(-1, 1);
+    tint(255, 150); 
+    image(videoElement, 0, 0, width, height);
+    pop();
+  }
+
+  if (!resultsData) return;
+
+  let leftHand = resultsData.leftHandLandmarks;
+  let rightHand = resultsData.rightHandLandmarks;
+
+  // Render logic configuration
+  let gravity = 0.1;
+  let friction = 0.90;
+  
+  if (mode === 'string') {
+      gravity = 0.4;
+      friction = 0.95;
+  } else if (mode === 'spider') {
+      gravity = 0.05;
+      friction = 0.85;
+  }
+
+  // Process physics points for each finger tracking line
+  for (let f = 0; f < 5; f++) {
+      let points = fingerPointsArray[f];
+      let lPoint = leftHand ? leftHand[fingerIndices[f]] : null;
+      let rPoint = rightHand ? rightHand[fingerIndices[f]] : null;
+
+      // Draw hand landmarks debug dots
+      if (lPoint) {
+        let lx = (1 - lPoint.x) * width;
+        let ly = lPoint.y * height;
+        fill(255, 50, 50); noStroke(); ellipse(lx, ly, 12);
+      }
+      if (rPoint) {
+        let rx = (1 - rPoint.x) * width;
+        let ry = rPoint.y * height;
+        fill(50, 150, 255); noStroke(); ellipse(rx, ry, 12);
+      }
+
+      // Apply Verlet Integration Movement
+      for (let p of points) {
+        let vx = (p.x - p.oldX) * friction;
+        let vy = (p.y - p.oldY) * friction;
+        p.oldX = p.x; p.oldY = p.y;
+        p.x += vx; p.y += vy + gravity;
+      }
+
+      // Pin ends to the finger tracking coordinates
+      if (lPoint) {
+        let lx = (1 - lPoint.x) * width;
+        let ly = lPoint.y * height;
+        points[0].x = lx; points[0].y = ly;
+        points[0].oldX = lx; points[0].oldY = ly;
+      }
+      if (rPoint) {
+        let rx = (1 - rPoint.x) * width;
+        let ry = rPoint.y * height;
+        points[numPoints-1].x = rx; points[numPoints-1].y = ry;
+        points[numPoints-1].oldX = rx; points[numPoints-1].oldY = ry;
+      }
+
+      // Constrain points
+      updatePhysics(points, mode);
+
+      // Render the string lines
+      if (mode === 'elastic') {
+          stroke(0, 255, 200, 220);
+          strokeWeight(4);
+      } else if (mode === 'string') {
+          stroke(180, 130, 80); 
+          strokeWeight(6);
+      } else if (mode === 'spider') {
+          stroke(255, 255, 255, 180);
+          strokeWeight(2);
+      }
+      
+      noFill();
+      beginShape();
+      curveVertex(points[0].x, points[0].y); 
+      for (let p of points) {
+        curveVertex(p.x, p.y);
+      }
+      curveVertex(points[numPoints-1].x, points[numPoints-1].y);
+      endShape();
+  }
+
+  // Draw extra spider web connections between the distinct strings
+  if (mode === 'spider' && leftHand && rightHand) {
+      stroke(255, 255, 255, 90);
+      strokeWeight(1.5);
+      
+      // Connect adjacent physics segments across fingers to form a net
+      for (let i = 0; i < numPoints; i++) {
+        beginShape();
+        for (let f = 0; f < 5; f++) {
+            let p = fingerPointsArray[f][i];
+            vertex(p.x, p.y);
+        }
+        endShape();
+      }
+
+      // Direct structural hand webs
+      for (let f = 0; f < 4; f++) {
+          let p1_L = leftHand[fingerIndices[f]];
+          let p2_L = leftHand[fingerIndices[f+1]];
+          line((1-p1_L.x)*width, p1_L.y*height, (1-p2_L.x)*width, p2_L.y*height);
+
+          let p1_R = rightHand[fingerIndices[f]];
+          let p2_R = rightHand[fingerIndices[f+1]];
+          line((1-p1_R.x)*width, p1_R.y*height, (1-p2_R.x)*width, p2_R.y*height);
+      }
+  }
+}
+
+function updatePhysics(points, currentMode) {
+  let stiffness = 0.5;
+  let targetDist = 25;
+  let iterations = 3;
+
+  if (currentMode === 'string') {
+      targetDist = 15;
+      stiffness = 0.9;
+      iterations = 10;
+  } else if (currentMode === 'elastic') {
+      targetDist = 35;
+      stiffness = 0.2;
+      iterations = 2;
+  } else if (currentMode === 'spider') {
+      targetDist = 20;
+      stiffness = 0.5;
+      iterations = 4;
+  }
+
+  for (let i = 0; i < iterations; i++) {
+    for (let j = 0; j < points.length - 1; j++) {
+      let p1 = points[j]; let p2 = points[j+1];
+      let dx = p2.x - p1.x; let dy = p2.y - p1.y;
+      let dist = sqrt(dx*dx + dy*dy);
+      if (dist === 0) dist = 0.001; 
+      let error = (targetDist - dist) / dist * stiffness;
+      if (j > 0) { p1.x -= dx * error; p1.y -= dy * error; }
+      if (j < numPoints - 2) { p2.x += dx * error; p2.y += dy * error; }
+    }
+  }
+}
+
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+}
+</script>
+</body>
+</html>
